@@ -2,54 +2,110 @@
 <html lang="en">
     <head>
         <meta charset="UTF-8">
-        <title>Go-Kart Leaderboard PoC</title>
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+        <meta name="theme-color" content="#111418">
+        <title>The Grand Pricks</title>
+        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%8F%81%3C/text%3E%3C/svg%3E">
+        <link rel="stylesheet" href="/styles.css">
     </head>
     <body>
-        <h1>Go-Kart Leaderboard</h1>
-        <ul id="leaderboard"></ul>
-        <script type="module">
-        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-app.js";
-        import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-auth.js";
-        import { getFirestore, collection, addDoc, onSnapshot, query, orderBy } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-firestore.js";
-
-        // Your web app's Firebase configuration
-        const firebaseConfig = {
-            apiKey: "AIzaSyD5lszUooMx4MYgkyeEC9P2CY5dtf6zc4E",
-            authDomain: "go-kart-comp.firebaseapp.com",
-            projectId: "go-kart-comp",
-            storageBucket: "go-kart-comp.firebasestorage.app",
-            messagingSenderId: "66685626514",
-            appId: "1:66685626514:web:6a95a22e2c99969d321e4b"
-        };
-
-        const app = initializeApp(firebaseConfig);
-        const auth = getAuth(app);
-        const db = getFirestore(app);
-
-        // 1. Sign in anonymously
-        signInAnonymously(auth).then(() => console.log("Logged in anonymously!"));
-
-        // 2. Expose a function to add a lap time via the browser console
-        window.addLap = async function(name, lapTime) {
-            await addDoc(collection(db, "laps"), {
-                name: name,
-                lapTime: parseFloat(lapTime),
-                timestamp: new Date()
-            });
-            console.log(`Added lap for ${name}`);
-        };
-
-        // 3. Listen to the live leaderboard sorted by fastest lap time
-        const q = query(collection(db, "laps"), orderBy("lapTime", "asc"));
-        onSnapshot(q, (snapshot) => {
-            const list = document.getElementById("leaderboard");
-            list.innerHTML = "";
-            snapshot.forEach((doc) => {
-                const li = document.createElement("li");
-                li.textContent = `${doc.data().name}: ${doc.data().lapTime}s`;
-                list.appendChild(li);
-            });
-        });
-        </script>
+        <header class="top">
+            <h1>🏁 The Grand Pricks</h1>
+            <span id="status" class="status" data-kind="wait">Connecting…</span>
+        </header>
+        <main>
+            <p
+                id="error"
+                class="error"
+                role="alert"
+                hidden
+            ></p>
+            <!-- Join the race / edit your profile (same form for both) -->
+            <section id="profile-card" class="card" hidden>
+                <h2 id="profile-title">Join the race</h2>
+                <form id="profile-form">
+                    <label for="name-input">Racing name</label>
+                    <input
+                        id="name-input"
+                        type="text"
+                        maxlength="24"
+                        autocomplete="off"
+                        placeholder="e.g. Lewis Scamilton"
+                    >
+                    <label for="photo-input">Photo
+                        <span class="muted">(optional)</span>
+                    </label>
+                    <div class="photo-row">
+                        <span id="photo-preview" class="avatar big"></span>
+                        <input id="photo-input" type="file" accept="image/*">
+                    </div>
+                    <button
+                        id="photo-remove"
+                        type="button"
+                        class="link"
+                        hidden
+                    >Remove photo</button>
+                    <p
+                        id="profile-error"
+                        class="field-error"
+                        role="alert"
+                        hidden
+                    ></p>
+                    <div class="actions">
+                        <button id="profile-submit" type="submit" class="primary">Join the race</button>
+                        <button id="profile-cancel" type="button" hidden>Cancel</button>
+                    </div>
+                </form>
+                <button
+                    id="profile-delete"
+                    type="button"
+                    class="link danger"
+                    hidden
+                >Delete my profile</button>
+            </section>
+            <!-- Your laps -->
+            <section id="me-card" class="card" hidden>
+                <div class="me-head">
+                    <span id="me-avatar" class="avatar"></span>
+                    <div class="me-id">
+                        <strong id="me-name"></strong>
+                        <span id="me-stats" class="muted small"></span>
+                    </div>
+                    <button id="edit-btn" type="button">Edit</button>
+                </div>
+                <form id="lap-form" class="lap-form">
+                    <input
+                        id="lap-input"
+                        type="text"
+                        inputmode="decimal"
+                        autocomplete="off"
+                        placeholder="Lap time, e.g. 32.451"
+                        aria-label="Lap time"
+                    >
+                    <button type="submit" class="primary">Add lap</button>
+                </form>
+                <p class="muted small">Seconds like
+                    <b>32.451</b>. Over a minute?
+                    <b>1:02.345</b> or
+                    <b>62.345</b>.
+                </p>
+                <p
+                    id="lap-error"
+                    class="field-error"
+                    role="alert"
+                    hidden
+                ></p>
+                <ol id="my-laps" class="laps"></ol>
+            </section>
+            <!-- Live leaderboard -->
+            <section class="card">
+                <h2>Leaderboard
+                    <span class="muted small">best average lap</span>
+                </h2>
+                <p id="board-empty" class="muted">Loading…</p>
+                <ol id="board" class="board"></ol>
+            </section>
+        </main>
+        <script type="module" src="/app.js"></script>
     </body>
 </html>

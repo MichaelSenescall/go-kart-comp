@@ -1,0 +1,45 @@
+rules_version = '2';
+
+// Security rules for The Grand Pricks.
+//
+//   racers/{uid}   one profile per signed-in user: name + their lap times
+//   photos/{uid}   that user's (optional) profile photo, shrunk in the browser
+//
+// Anyone who is signed in (anonymous sign-in counts) can read everything, so
+// the leaderboard works for everybody. You can only create, change or delete
+// the documents whose id is your own user id. Everything else is denied.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    match /racers/{uid} {
+      allow read: if signedIn();
+      allow create, update: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(['name', 'laps', 'createdAt', 'updatedAt'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 40
+        && request.resource.data.laps is list
+        && request.resource.data.laps.size() <= 500;
+      allow delete: if isOwner(uid);
+    }
+
+    match /photos/{uid} {
+      allow read: if signedIn();
+      allow create, update: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(['data', 'updatedAt'])
+        && request.resource.data.data is string
+        && request.resource.data.data.size() <= 500000
+        && request.resource.data.data.matches('data:image/jpeg;base64,[A-Za-z0-9+/=]+');
+      allow delete: if isOwner(uid);
+    }
+  }
+}
