@@ -10,21 +10,43 @@
 // browser and live in their own collection so that adding a lap never
 // re-sends anyone's photo.
 //
-// Sign-in is by mobile number: Firebase texts a 6-digit code. The same number
-// always gets the same uid, so people keep their profile on any device. Phone
-// numbers stay inside Firebase Authentication — they are never written to
-// Firestore, so other racers can't see them.
+// Sign-in is by mobile number (Firebase texts a 6-digit code) or, as the
+// alternative, by email (Firebase emails a link that signs you in; there are
+// no passwords). The same number, or the same email, always gets the same uid,
+// so people keep their profile on any device. A mobile account can also add a
+// "backup email": a second way into that same account. Numbers and emails
+// stay inside Firebase Authentication — they are never written to Firestore,
+// so other racers can't see them.
 
-import { initializeApp } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
 import {
-  getAuth, onAuthStateChanged, signInWithPhoneNumber, signOut, RecaptchaVerifier, connectAuthEmulator,
+  EmailAuthProvider,
+  RecaptchaVerifier,
+  connectAuthEmulator,
+  getAuth,
+  isSignInWithEmailLink,
+  linkWithCredential,
+  onAuthStateChanged,
+  sendSignInLinkToEmail,
+  signInWithEmailLink,
+  signInWithPhoneNumber,
+  signOut,
 } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js";
 import {
-  getFirestore, collection, doc, onSnapshot, writeBatch, updateDoc,
-  arrayUnion, arrayRemove, serverTimestamp, connectFirestoreEmulator,
+  arrayRemove,
+  arrayUnion,
+  collection,
+  connectFirestoreEmulator,
+  doc,
+  getFirestore,
+  onSnapshot,
+  serverTimestamp,
+  updateDoc,
+  writeBatch,
 } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js";
-import { parseLapTime, formatMs } from "./laptime.js";
-import { toE164, prettyPhone } from "./phone.js";
+import { formatMs, parseLapTime } from "./laptime.js";
+import { prettyPhone, toE164 } from "./phone.js";
+
+import { initializeApp } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
 
 const firebaseConfig = {
   apiKey: "AIzaSyD5lszUooMx4MYgkyeEC9P2CY5dtf6zc4E",
@@ -40,6 +62,12 @@ const LAPS_MAX = 500;           // keep in step with firestore.rules
 const PHOTO_MAX_SIDE = 512;     // pixels, longest side after shrinking
 const PHOTO_MAX_CHARS = 300_000; // well under the 500,000 allowed by firestore.rules
 
+// What an emailed link is for travels in the address it brings people back
+// to: ?emailFor=signin or ?emailFor=backup. Don't rename this to "link" or
+// "deep_link_id": Firebase reads those two names itself.
+const EMAIL_FOR = "emailFor";
+const PENDING_EMAIL_KEY = "grandPricks.pendingEmail"; // this browser's note of who a link was just emailed to
+
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
@@ -47,7 +75,8 @@ const db = getFirestore(app);
 // Local testing only: http://localhost:<port>/?emulator talks to the Firebase
 // emulators (ports in firebase.json) instead of the real project. The real
 // site never takes this branch.
-if (["localhost", "127.0.0.1"].includes(location.hostname) && new URLSearchParams(location.search).has("emulator")) {
+const usingEmulator = ["localhost", "127.0.0.1"].includes(location.hostname) && new URLSearchParams(location.search).has("emulator");
+if (usingEmulator) {
   connectAuthEmulator(auth, "http://127.0.0.1:9099", { disableWarnings: true });
   connectFirestoreEmulator(db, "127.0.0.1", 8080);
 }
@@ -66,6 +95,9 @@ let recaptcha = null;      // the "not a robot" check Firebase runs before texti
 let confirmation = null;   // a sign-in that is waiting for the texted code
 let sendAttempt = 0;       // lets a newer "Text me a code" tap replace a stuck one
 let lastSendAt = 0;
+let signInStep = "phone";  // which step the sign-in card shows: phone, code, email or email-sent
+let emailLink = null;      // the emailed link this page was opened from, until it's dealt with: { href, purpose }
+let finishingLink = false; // ...and it's being used to sign in right now (keeps the sign-in card out of the way)
 const racers = new Map();  // uid -> { name, laps: [{ ms, at, raw }] }
 const photos = new Map();  // uid -> data URL
 
@@ -74,6 +106,7 @@ const photos = new Map();  // uid -> data URL
 const $ = (id) => document.getElementById(id);
 const statusEl = $("status");
 const errorEl = $("error");
+const noticeEl = $("notice");
 const signinCard = $("signin-card");
 const phoneForm = $("phone-form");
 const phoneInput = $("phone-input");
@@ -85,9 +118,20 @@ const codeInput = $("code-input");
 const codeError = $("code-error");
 const codeSubmit = $("code-submit");
 const codeBack = $("code-back");
+const emailInstead = $("email-instead");
+const emailForm = $("email-form");
+const emailIntro = $("email-intro");
+const emailInput = $("email-input");
+const emailError = $("email-error");
+const emailSubmit = $("email-submit");
+const emailBack = $("email-back");
+const emailSent = $("email-sent");
+const emailSentTo = $("email-sent-to");
+const emailAgain = $("email-again");
 const recaptchaSlot = $("recaptcha-slot");
 const profileCard = $("profile-card");
 const profileTitle = $("profile-title");
+const joinHint = $("join-hint");
 const profileForm = $("profile-form");
 const nameInput = $("name-input");
 const photoInput = $("photo-input");
@@ -110,8 +154,16 @@ const boardCard = $("board-card");
 const boardEmpty = $("board-empty");
 const board = $("board");
 const accountLine = $("account");
-const accountPhone = $("account-phone");
+const accountId = $("account-id");
 const signoutBtn = $("signout-btn");
+const backupRow = $("backup-row");
+const backupBtn = $("backup-btn");
+const backupForm = $("backup-form");
+const backupInput = $("backup-input");
+const backupError = $("backup-error");
+const backupSubmit = $("backup-submit");
+const backupCancel = $("backup-cancel");
+const backupNote = $("backup-note");
 
 // Small DOM builder. Text always goes in as text nodes, never as HTML.
 function el(tag, attrs = {}, ...children) {
@@ -134,12 +186,22 @@ function setStatus(kind, text) {
 }
 
 function showError(message) {
+  noticeEl.hidden = true;
   errorEl.textContent = message;
   errorEl.hidden = false;
 }
 
+// The same kind of banner, for good news.
+function showNotice(message) {
+  errorEl.hidden = true;
+  noticeEl.textContent = message;
+  noticeEl.hidden = false;
+}
+
+// Clears whichever banner is showing.
 function clearError() {
   errorEl.hidden = true;
+  noticeEl.hidden = true;
 }
 
 function fail(message) {
@@ -157,25 +219,37 @@ function showFieldError(node, message) {
 // project (those include Firebase's own wording to make the cause obvious).
 function explain(err) {
   const code = err?.code || "";
+  const emailTaken = "That email already has its own account here (someone has signed in with it before), so it can't be added to this one. The organiser can remove that account in the Firebase console (Authentication → Users).";
   const forEveryone = {
     "unavailable": "Can't reach the server — check your connection.",
     "auth/network-request-failed": "Can't reach the server — check your connection.",
     "auth/invalid-phone-number": "That mobile number doesn't look right. Try it like 0412 345 678.",
     "auth/missing-phone-number": "Enter your mobile number first.",
     "auth/too-many-requests": "Too many attempts for now. Wait a while, then try again.",
-    "auth/quota-exceeded": "The text-message limit has been reached for now. Try again later.",
+    "auth/quota-exceeded": "The limit for sign-in texts or emails has been reached for now. Try again later.",
     "auth/captcha-check-failed": "The \"I'm not a robot\" check didn't pass. Try again.",
     "auth/invalid-app-credential": "The \"I'm not a robot\" check didn't pass. Reload the page and try again.",
     "auth/invalid-verification-code": "That code isn't right. Check the text message and try again.",
     "auth/missing-verification-code": "Enter the 6-digit code from the text message.",
     "auth/code-expired": "That code has expired. Go back and send a new one.",
     "auth/user-disabled": "This account has been switched off by the organiser.",
+    "auth/invalid-email": "That email address doesn't look right.",
+    "auth/missing-email": "Enter your email address first.",
+    "auth/invalid-action-code": "That link has expired or has already been used. Ask for a new one.",
+    "auth/expired-action-code": "That link has expired. Ask for a new one.",
+    "auth/email-already-in-use": emailTaken,
+    "auth/credential-already-in-use": emailTaken,
+    "auth/provider-already-linked": "This account already has an email address.",
+    "auth/user-token-expired": "Your sign-in has gone stale. Sign out, sign in again, then retry.",
+    "auth/requires-recent-login": "Your sign-in has gone stale. Sign out, sign in again, then retry.",
   };
   const forTheOrganiser = {
     "permission-denied": "Firestore refused (permission denied) — the rules in firestore.rules may not be deployed.",
-    "auth/operation-not-allowed": "Phone sign-in isn't fully switched on for this Firebase project. In the Firebase console check Authentication → Sign-in method → Phone, and Authentication → Settings → SMS region policy (this country must be allowed).",
+    "auth/operation-not-allowed": "That way of signing in isn't fully switched on for this Firebase project. In the Firebase console check Authentication → Sign-in method (Phone; Email/Password with \"Email link\" on) and, for texts, Authentication → Settings → SMS region policy (this country must be allowed).",
     "auth/billing-not-enabled": "Texting sign-in codes needs this Firebase project to be on the Blaze (pay-as-you-go) plan.",
     "auth/unauthorized-domain": "This web address isn't authorised for sign-in (Firebase console → Authentication → Settings → Authorised domains).",
+    "auth/unauthorized-continue-uri": "This web address isn't authorised for emailed sign-in links (Firebase console → Authentication → Settings → Authorised domains).",
+    "auth/invalid-continue-uri": "This web address isn't authorised for emailed sign-in links (Firebase console → Authentication → Settings → Authorised domains).",
   };
   if (forEveryone[code]) return forEveryone[code];
   if (forTheOrganiser[code]) return `${forTheOrganiser[code]} [${err.message}]`;
@@ -190,19 +264,26 @@ onAuthStateChanged(auth, (user) => {
     signOut(auth);
     return;
   }
+  const firstAnswer = !authReady;
   authReady = true;
   if (user) {
-    if (uid !== user.uid) stopListening();
+    if (uid !== user.uid) {
+      stopListening();
+      resetBackup();
+    }
     uid = user.uid;
-    accountPhone.textContent = prettyPhone(user.phoneNumber) || "your mobile";
     resetSignIn();
     listen();
   } else {
     stopListening();
     uid = null;
+    resetBackup();
     setStatus("wait", "Signed out");
   }
   render();
+  // Was this page opened from an emailed link? That can only be dealt with
+  // once we know whether somebody is already signed in here.
+  if (firstAnswer) arriveFromEmailLink();
 });
 
 function listen() {
@@ -291,7 +372,7 @@ function render() {
   const signedIn = Boolean(uid);
   const me = signedIn && loaded ? racers.get(uid) : undefined;
 
-  signinCard.hidden = !authReady || signedIn;
+  signinCard.hidden = !authReady || signedIn || finishingLink;
   boardCard.hidden = !signedIn;
   accountLine.hidden = !signedIn;
   // Only offer "Join" once the server has confirmed there's no profile yet.
@@ -300,14 +381,29 @@ function render() {
   meCard.hidden = !me || editing;
   if (!signedIn) return;
 
+  renderAccount();
   profileTitle.textContent = me ? "Edit profile" : "Join the race";
   profileSubmit.textContent = me ? "Save" : "Join the race";
   profileCancel.hidden = !me;
   profileDelete.hidden = !me;
+  joinHint.hidden = Boolean(me);
   renderPreview();
 
   if (me) renderMe(me);
   renderBoard();
+}
+
+// Who is signed in, plus the offer of a backup email for accounts without one.
+function renderAccount() {
+  const user = auth.currentUser;
+  if (!user) return;
+  const phone = prettyPhone(user.phoneNumber);
+  const signedInAs = phone || user.email || "your account";
+  accountId.textContent = phone && user.email ? `${phone} (backup email ${user.email})` : signedInAs;
+  // Mobile and email are separate accounts unless the email was added as a
+  // backup, so say which one this is before anybody joins twice by accident.
+  joinHint.textContent = `You're signed in as ${signedInAs}. Already joined with a different number or email? Sign out and use that one instead, or you'll end up with a second racer.`;
+  backupRow.hidden = Boolean(user.email) || !backupForm.hidden;
 }
 
 function renderPreview() {
@@ -371,8 +467,8 @@ function boardRow(r, position) {
     el("span", { class: "who" }, r.name, isMe ? el("span", { class: "tag" }, "you") : null),
     position
       ? el("span", { class: "result" },
-          el("span", { class: "time" }, formatMs(r.avg)),
-          el("span", { class: "muted small" }, `best ${formatMs(r.best)} · ${lapsLabel(r.count)}`))
+        el("span", { class: "time" }, formatMs(r.avg)),
+        el("span", { class: "muted small" }, `best ${formatMs(r.best)} · ${lapsLabel(r.count)}`))
       : el("span", { class: "result muted small" }, "no laps yet"),
   );
 }
@@ -439,13 +535,14 @@ phoneForm.addEventListener("submit", async (event) => {
     codeSentTo.textContent = prettyPhone(number);
     codeInput.value = "";
     codeError.hidden = true;
-    phoneForm.hidden = true;
-    codeForm.hidden = false;
+    showSignInStep("code");
     codeInput.focus();
   } catch (err) {
     if (attempt === sendAttempt) {
       clearRecaptcha();
-      showFieldError(phoneError, explain(err));
+      // Firebase only texts one number so many times in a few hours.
+      const textsUsedUp = err?.code === "auth/too-many-requests" || err?.code === "auth/quota-exceeded";
+      showFieldError(phoneError, explain(err) + (textsUsedUp ? " If you added a backup email, you can sign in with that instead." : ""));
     }
   } finally {
     if (attempt === sendAttempt) {
@@ -479,9 +576,8 @@ codeForm.addEventListener("submit", async (event) => {
 // "Wrong number / send again": back to step 1 with the number still filled in.
 codeBack.addEventListener("click", () => {
   confirmation = null;
-  codeForm.hidden = true;
-  phoneForm.hidden = false;
   phoneError.hidden = true;
+  showSignInStep("phone");
   phoneInput.focus();
 });
 
@@ -517,6 +613,23 @@ function clearRecaptcha() {
   recaptchaSlot.replaceChildren();
 }
 
+// The sign-in card shows one step at a time: "phone", "code", "email" or
+// "email-sent".
+function showSignInStep(step) {
+  signInStep = step;
+  phoneForm.hidden = step !== "phone";
+  codeForm.hidden = step !== "code";
+  emailForm.hidden = step !== "email";
+  emailSent.hidden = step !== "email-sent";
+  // The email form doubles as "which email was this for?" when the page was
+  // opened from a sign-in link in a browser that doesn't know who asked.
+  emailIntro.textContent = emailLink
+    ? "Nearly there. Confirm the email address this sign-in link was sent to."
+    : "We'll email you a link that signs you in. No password needed.";
+  emailSubmit.textContent = emailLink ? "Finish signing in" : "Email me a sign-in link";
+  emailBack.textContent = emailLink ? "Cancel" : "Use my mobile number instead";
+}
+
 // Puts the sign-in card back to step 1, ready for next time.
 function resetSignIn() {
   sendAttempt++; // abandon anything still in flight
@@ -525,13 +638,257 @@ function resetSignIn() {
   clearRecaptcha();
   phoneInput.value = "";
   codeInput.value = "";
+  emailInput.value = "";
   phoneError.hidden = true;
   codeError.hidden = true;
+  emailError.hidden = true;
   phoneSubmit.textContent = "Text me a code";
   codeSubmit.disabled = false;
   codeSubmit.textContent = "Sign in";
-  codeForm.hidden = true;
-  phoneForm.hidden = false;
+  emailSubmit.disabled = false;
+  showSignInStep("phone");
+}
+
+// ---------------------------------------------------------------- sign in with an emailed link
+//
+// The alternative to a texted code: Firebase emails a link, and opening it
+// signs you in. Firebase wants the email address again at that point (so a
+// link that reaches the wrong person is no use to them). This browser
+// remembers it; a different browser has to ask.
+
+const looksLikeEmail = (text) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text);
+
+// The address an emailed link brings people back to.
+function returnAddress(purpose) {
+  const url = new URL("/", location.origin);
+  if (usingEmulator) url.searchParams.set("emulator", "1");
+  url.searchParams.set(EMAIL_FOR, purpose);
+  return url.href;
+}
+
+// purpose: "signin" (sign in with this email) or "backup" (add this email to
+// the account that's signed in now).
+async function sendEmailLink(email, purpose) {
+  await sendSignInLinkToEmail(auth, email, { url: returnAddress(purpose), handleCodeInApp: true });
+  try {
+    localStorage.setItem(PENDING_EMAIL_KEY, JSON.stringify({ email, purpose, uid }));
+  } catch {
+    // Storage is blocked (some private modes). A sign-in link will ask for the email instead.
+  }
+}
+
+function rememberedEmail(purpose) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(PENDING_EMAIL_KEY));
+    return saved?.purpose === purpose && typeof saved.email === "string" ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+function forgetEmail() {
+  try {
+    localStorage.removeItem(PENDING_EMAIL_KEY);
+  } catch {
+    // nothing to forget
+  }
+}
+
+emailInstead.addEventListener("click", () => {
+  emailError.hidden = true;
+  showSignInStep("email");
+  emailInput.focus();
+});
+
+// "Use my mobile number instead" (or "Cancel" when confirming an opened link).
+emailBack.addEventListener("click", () => {
+  if (emailLink) dropEmailLink();
+  emailError.hidden = true;
+  showSignInStep("phone");
+});
+
+// "Wrong email / send again": back to the email form with the address still filled in.
+emailAgain.addEventListener("click", () => {
+  emailError.hidden = true;
+  showSignInStep("email");
+  emailInput.focus();
+});
+
+emailForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const email = emailInput.value.trim();
+  if (!looksLikeEmail(email)) {
+    showFieldError(emailError, "That doesn't look like an email address.");
+    emailInput.focus();
+    return;
+  }
+  emailError.hidden = true;
+  emailSubmit.disabled = true;
+  if (emailLink) {
+    // The page was opened from a sign-in link: this is the email being confirmed.
+    emailSubmit.textContent = "Signing in…";
+    await finishEmailSignIn(email, false);
+  } else {
+    emailSubmit.textContent = "Sending…";
+    try {
+      await sendEmailLink(email, "signin");
+      emailSentTo.textContent = email;
+      showSignInStep("email-sent");
+    } catch (err) {
+      showFieldError(emailError, explain(err));
+    }
+  }
+  emailSubmit.disabled = false;
+  showSignInStep(signInStep); // puts the button's wording back
+});
+
+// Signs in with the emailed link this page was opened from. `remembered` means
+// the email came from this browser's note rather than being typed just now.
+async function finishEmailSignIn(email, remembered) {
+  try {
+    await signInWithEmailLink(auth, email, emailLink.href);
+    forgetEmail();
+    dropEmailLink(); // signed in: onAuthStateChanged takes over
+  } catch (err) {
+    const code = err?.code;
+    emailInput.value = email;
+    if (code === "auth/invalid-action-code" || code === "auth/expired-action-code") {
+      dropEmailLink(); // it's dead, so the form goes back to offering a new one
+      showFieldError(emailError, "That sign-in link has expired or has already been used. Ask for a new one.");
+    } else if (code === "auth/invalid-email" && remembered) {
+      forgetEmail();
+      emailInput.value = "";
+      showFieldError(emailError, "Enter the email address this sign-in link was sent to.");
+    } else if (code === "auth/invalid-email") {
+      showFieldError(emailError, "That isn't the email address this sign-in link was sent to.");
+    } else {
+      showFieldError(emailError, explain(err));
+    }
+    showSignInStep("email");
+  }
+}
+
+// Forgets the emailed link this page was opened from and takes its one-time
+// code out of the address bar, so a reload doesn't try to use it again.
+function dropEmailLink() {
+  emailLink = null;
+  const url = new URL(location.href);
+  for (const key of ["apiKey", "oobCode", "mode", "lang", "continueUrl", "tenantId", EMAIL_FOR]) url.searchParams.delete(key);
+  history.replaceState(null, "", url);
+}
+
+// Runs once, when the page loads and Firebase has said who (if anyone) is
+// signed in. Does nothing unless the page was opened from an emailed link.
+async function arriveFromEmailLink() {
+  if (!isSignInWithEmailLink(auth, location.href)) return;
+  const purpose = new URLSearchParams(location.search).get(EMAIL_FOR) === "backup" ? "backup" : "signin";
+  emailLink = { href: location.href, purpose };
+  const user = auth.currentUser;
+  const saved = rememberedEmail(purpose);
+
+  if (purpose === "backup") {
+    // Only ever finished where it was asked for: the same account, in the same
+    // browser. Anywhere else the link is left alone (using it to sign in would
+    // create a second, separate account for that email), and the address bar
+    // keeps it so the page can still be opened in the right browser.
+    if (user && saved?.uid === user.uid) {
+      await addBackupEmail(user, saved.email);
+    } else {
+      emailLink = null;
+      showError(user
+        ? "That link adds a backup email to the account that asked for it, and this browser isn't where it was asked for. Open it in the browser where you chose \"Add a backup email\". Nothing has changed here."
+        : "That link adds a backup email to an account that's signed in somewhere else. Open it in the browser where you chose \"Add a backup email\", while you're still signed in there. Nothing has changed here.");
+    }
+    return;
+  }
+
+  if (user) {
+    dropEmailLink();
+    showNotice("You're already signed in here, so that email link wasn't needed.");
+    return;
+  }
+  if (!saved) {
+    // Opened in a different browser from the one that asked: ask which email.
+    emailError.hidden = true;
+    showSignInStep("email");
+    return;
+  }
+  finishingLink = true;
+  setStatus("wait", "Signing in…");
+  render();
+  await finishEmailSignIn(saved.email, true);
+  finishingLink = false;
+  if (!auth.currentUser) setStatus("wait", "Signed out");
+  render();
+}
+
+// ---------------------------------------------------------------- backup email
+//
+// For accounts that sign in by mobile: add an email, and from then on "Sign in
+// with email instead" leads to this same account (same racer, same laps).
+// Firebase checks the address the same way as an email sign-in: with a link.
+
+backupBtn.addEventListener("click", () => {
+  backupNote.hidden = true;
+  backupError.hidden = true;
+  backupForm.hidden = false;
+  renderAccount();
+  backupInput.focus();
+});
+
+backupCancel.addEventListener("click", closeBackupForm);
+
+function closeBackupForm() {
+  backupForm.hidden = true;
+  backupInput.value = "";
+  backupError.hidden = true;
+  renderAccount();
+}
+
+function resetBackup() {
+  closeBackupForm();
+  backupNote.hidden = true;
+}
+
+backupForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  clearError();
+  const email = backupInput.value.trim();
+  if (!looksLikeEmail(email)) {
+    showFieldError(backupError, "That doesn't look like an email address.");
+    backupInput.focus();
+    return;
+  }
+  backupError.hidden = true;
+  backupSubmit.disabled = true;
+  backupSubmit.textContent = "Sending…";
+  try {
+    await sendEmailLink(email, "backup");
+    closeBackupForm();
+    backupNote.textContent = `We've emailed a link to ${email}. Open it on this device, in this same browser, while you're still signed in, and that email becomes your backup way to sign in. It can take a minute to arrive. Not there? Look in your junk folder.`;
+    backupNote.hidden = false;
+  } catch (err) {
+    showFieldError(backupError, explain(err));
+  } finally {
+    backupSubmit.disabled = false;
+    backupSubmit.textContent = "Send link";
+  }
+});
+
+// Attaches `email` to the signed-in account, using the emailed link this page
+// was opened from as the proof that the address is theirs.
+async function addBackupEmail(user, email) {
+  try {
+    await linkWithCredential(user, EmailAuthProvider.credentialWithLink(email, emailLink.href));
+    forgetEmail();
+    showNotice(`Backup email added. You can now sign in with ${email} as well as your mobile number.`);
+  } catch (err) {
+    showError(`Couldn't add that backup email. ${explain(err)}`);
+  } finally {
+    dropEmailLink();
+    backupNote.hidden = true;
+    render();
+  }
 }
 
 // ---------------------------------------------------------------- laps

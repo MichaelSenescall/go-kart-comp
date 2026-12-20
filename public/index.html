@@ -20,7 +20,14 @@
                 role="alert"
                 hidden
             ></p>
-            <!-- Sign in with a mobile number: step 1 the number, step 2 the texted code -->
+            <p
+                id="notice"
+                class="notice"
+                role="status"
+                hidden
+            ></p>
+            <!-- Sign in. Main way: a mobile number (step 1 the number, step 2 the texted code).
+                 Alternative: an emailed link that signs you in. -->
             <section id="signin-card" class="card" hidden>
                 <h2>Sign in</h2>
                 <form id="phone-form">
@@ -43,9 +50,13 @@
                         <button id="phone-submit" type="submit" class="primary">Text me a code</button>
                     </div>
                     <p class="muted small">We'll text you a 6-digit code. Your number is only used to sign you in (Google's Firebase handles it) and is never shown to other racers.</p>
+                    <p class="small">
+                        <button id="email-instead" type="button" class="link">Sign in with email instead</button>
+                    </p>
                 </form>
                 <form id="code-form" hidden>
-                    <label for="code-input">Enter the code we texted to
+                    <label for="code-input">
+                        Enter the code we texted to
                         <b id="code-sent-to"></b>
                     </label>
                     <input
@@ -67,12 +78,50 @@
                         <button id="code-back" type="button">Wrong number / send again</button>
                     </div>
                 </form>
+                <!-- Email instead: we email a link, opening it signs you in. The same form
+                     also asks "which email?" when a link is opened in a different browser. -->
+                <form id="email-form" hidden novalidate>
+                    <p id="email-intro" class="muted intro">We'll email you a link that signs you in. No password needed.</p>
+                    <label for="email-input">Email address</label>
+                    <input
+                        id="email-input"
+                        type="email"
+                        autocomplete="email"
+                        autocapitalize="none"
+                        spellcheck="false"
+                        placeholder="you@example.com"
+                    >
+                    <p
+                        id="email-error"
+                        class="field-error"
+                        role="alert"
+                        hidden
+                    ></p>
+                    <div class="actions">
+                        <button id="email-submit" type="submit" class="primary">Email me a sign-in link</button>
+                    </div>
+                    <p class="small">
+                        <button id="email-back" type="button" class="link">Use my mobile number instead</button>
+                    </p>
+                </form>
+                <div id="email-sent" hidden>
+                    <p class="intro">
+                        Check your inbox: we've emailed a sign-in link to
+                        <b id="email-sent-to"></b>
+                        .
+                    </p>
+                    <p class="muted small">Open the link on this device, in this same browser, and you're in. It can take a minute to arrive. Not there? Look in your junk folder.</p>
+                    <div class="actions">
+                        <button id="email-again" type="button">Wrong email / send again</button>
+                    </div>
+                </div>
                 <!-- Firebase's "not a robot" check is created in here when a code is requested -->
                 <div id="recaptcha-slot"></div>
             </section>
             <!-- Join the race / edit your profile (same form for both) -->
             <section id="profile-card" class="card" hidden>
                 <h2 id="profile-title">Join the race</h2>
+                <p id="join-hint" class="muted small" hidden></p>
                 <form id="profile-form">
                     <label for="name-input">Racing name</label>
                     <input
@@ -82,7 +131,8 @@
                         autocomplete="off"
                         placeholder="e.g. Lewis Scamilton"
                     >
-                    <label for="photo-input">Photo
+                    <label for="photo-input">
+                        Photo
                         <span class="muted">(optional)</span>
                     </label>
                     <div class="photo-row">
@@ -134,10 +184,14 @@
                     >
                     <button type="submit" class="primary">Add lap</button>
                 </form>
-                <p class="muted small">Seconds like
-                    <b>32.451</b>. Over a minute?
-                    <b>1:02.345</b> or
-                    <b>62.345</b>.
+                <p class="muted small">
+                    Seconds like
+                    <b>32.451</b>
+                    . Over a minute?
+                    <b>1:02.345</b>
+                    or
+                    <b>62.345</b>
+                    .
                 </p>
                 <p
                     id="lap-error"
@@ -149,16 +203,51 @@
             </section>
             <!-- Live leaderboard (only shown once signed in) -->
             <section id="board-card" class="card" hidden>
-                <h2>Leaderboard
+                <h2>
+                    Leaderboard
                     <span class="muted small">best average lap</span>
                 </h2>
                 <p id="board-empty" class="muted">Loading…</p>
                 <ol id="board" class="board"></ol>
             </section>
-            <p id="account" class="account muted small" hidden>Signed in as
-                <span id="account-phone"></span> ·
-                <button id="signout-btn" type="button" class="link">Sign out</button>
-            </p>
+            <!-- Who is signed in. Mobile accounts can add a backup email here: a second way into the same account. -->
+            <div id="account" class="account muted small" hidden>
+                <p>
+                    Signed in as
+                    <span id="account-id"></span>
+                    ·
+                    <button id="signout-btn" type="button" class="link">Sign out</button>
+                </p>
+                <p id="backup-row" hidden>
+                    <button id="backup-btn" type="button" class="link">Add a backup email</button>
+                    in case a sign-in text ever won't come through
+                </p>
+                <form id="backup-form" hidden novalidate>
+                    <label for="backup-input">Backup email</label>
+                    <div class="inline-form">
+                        <input
+                            id="backup-input"
+                            type="email"
+                            autocomplete="email"
+                            autocapitalize="none"
+                            spellcheck="false"
+                            placeholder="you@example.com"
+                        >
+                        <button id="backup-submit" type="submit" class="primary">Send link</button>
+                    </div>
+                    <p
+                        id="backup-error"
+                        class="field-error"
+                        role="alert"
+                        hidden
+                    ></p>
+                    <p>
+                        We'll email a link to check the address is yours. After that, "Sign in with email instead" gets you into this same account.
+                        <button id="backup-cancel" type="button" class="link">Cancel</button>
+                    </p>
+                </form>
+                <p id="backup-note" hidden></p>
+            </div>
         </main>
         <script type="module" src="/app.js"></script>
     </body>

@@ -5,15 +5,27 @@ rules_version = '2';
 //   racers/{uid}   one profile per signed-in user: name + their lap times
 //   photos/{uid}   that user's (optional) profile photo, shrunk in the browser
 //
-// Anyone who is signed in (anonymous sign-in counts) can read everything, so
-// the leaderboard works for everybody. You can only create, change or delete
-// the documents whose id is your own user id. Everything else is denied.
+// Anyone who is signed in can read everything, so the leaderboard works for
+// everybody. You can only create, change or delete the documents whose id is
+// your own user id. Everything else is denied.
 
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // "Signed in" means the way the app does it: a code texted to a mobile
+    // number, or a link sent to an email address. Either proves the number or
+    // the address is really theirs. Accounts that prove nothing don't count:
+    // with the Email/Password provider switched on, anyone can call Firebase
+    // directly and create an account for a made-up address and a password,
+    // and leftover anonymous accounts (the app's first sign-in method) can
+    // still be used. Both are turned away here.
+    //
+    // Keep the mobile check first: it is true for everyone who signed in by
+    // text, so nothing after it is even looked at for them.
     function signedIn() {
-      return request.auth != null;
+      return request.auth != null
+        && (request.auth.token.firebase.sign_in_provider == 'phone'
+          || request.auth.token.email_verified == true);
     }
 
     function isOwner(uid) {
