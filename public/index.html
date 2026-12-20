@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8">
+        <title>Go-Kart Leaderboard PoC</title>
+    </head>
+    <body>
+        <h1>Go-Kart Leaderboard</h1>
+        <ul id="leaderboard"></ul>
+        <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-app.js";
+        import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-auth.js";
+        import { getFirestore, collection, addDoc, onSnapshot, query, orderBy } from "https://www.gstatic.com/firebasejs/10.0.0/firebase-firestore.js";
+
+        // Your web app's Firebase configuration
+        const firebaseConfig = {
+            apiKey: "AIzaSyD5lszUooMx4MYgkyeEC9P2CY5dtf6zc4E",
+            authDomain: "go-kart-comp.firebaseapp.com",
+            projectId: "go-kart-comp",
+            storageBucket: "go-kart-comp.firebasestorage.app",
+            messagingSenderId: "66685626514",
+            appId: "1:66685626514:web:6a95a22e2c99969d321e4b"
+        };
+
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+
+        // 1. Sign in anonymously
+        signInAnonymously(auth).then(() => console.log("Logged in anonymously!"));
+
+        // 2. Expose a function to add a lap time via the browser console
+        window.addLap = async function(name, lapTime) {
+            await addDoc(collection(db, "laps"), {
+                name: name,
+                lapTime: parseFloat(lapTime),
+                timestamp: new Date()
+            });
+            console.log(`Added lap for ${name}`);
+        };
+
+        // 3. Listen to the live leaderboard sorted by fastest lap time
+        const q = query(collection(db, "laps"), orderBy("lapTime", "asc"));
+        onSnapshot(q, (snapshot) => {
+            const list = document.getElementById("leaderboard");
+            list.innerHTML = "";
+            snapshot.forEach((doc) => {
+                const li = document.createElement("li");
+                li.textContent = `${doc.data().name}: ${doc.data().lapTime}s`;
+                list.appendChild(li);
+            });
+        });
+        </script>
+    </body>
+</html>
