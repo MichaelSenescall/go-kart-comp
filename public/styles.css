@@ -76,7 +76,7 @@ h2 { margin: 0 0 12px; font-size: 1.05rem; }
 
 /* Forms */
 label { display: block; margin: 12px 0 6px; font-size: 0.9rem; color: var(--muted); }
-input[type="text"] {
+input[type="text"], input[type="tel"] {
   width: 100%;
   padding: 11px 12px;
   font: inherit;               /* 16px keeps iOS from zooming on focus */
@@ -85,7 +85,7 @@ input[type="text"] {
   border: 1px solid var(--line);
   border-radius: 10px;
 }
-input[type="text"]:focus-visible, button:focus-visible {
+input[type="text"]:focus-visible, input[type="tel"]:focus-visible, button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
@@ -107,8 +107,15 @@ button.danger { color: var(--danger); }
 button.icon { border: 0; padding: 6px 10px; color: var(--muted); }
 
 .photo-row { display: flex; align-items: center; gap: 12px; }
-.actions { display: flex; gap: 10px; margin-top: 16px; }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
 #profile-delete { margin-top: 12px; }
+
+/* Sign in */
+.intro { margin: 0; }
+#code-input:not(:placeholder-shown) { letter-spacing: 0.3em; font-variant-numeric: tabular-nums; }
+#signin-card form > .small { margin: 14px 0 0; }
+.account { margin: 18px 0 0; text-align: center; }
+.account button.link { font-size: inherit; }
 
 /* Avatars */
 .avatar {

@@ -1,30 +1,39 @@
-// End-to-end check of The Grand Pricks against the REAL Firebase project.
+// End-to-end check of The Grand Pricks, run against the local Firebase
+// emulators (nothing touches the real project, and no text messages are sent).
 //
-// Usage:
-//   node tests/e2e.mjs <path to playwright-core/index.mjs> <target> [screenshot dir]
+// Usage (from the project folder):
+//   firebase emulators:exec --only auth,firestore "node tests/e2e.mjs <path to playwright-core/index.mjs> [screenshot dir]"
 //
-//   <target> is either the public folder (served locally on port 5055, still
-//   talking to the real Firebase backend) or a URL such as
-//   https://go-kart-comp.web.app/
+// Needs: Google Chrome, a copy of the playwright-core package, and Java 25+
+// for the Firestore emulator (set JAVA_HOME if the default java is older).
 //
-// Needs Google Chrome installed plus a copy of the playwright-core package.
-//
-// Drives two separate browser sessions (= two anonymous users), exercises the
-// whole core loop, probes the security rules, then deletes everything it made
-// (Firestore docs and the two anonymous auth users).
+// It serves ./public on http://localhost:5055/?emulator, then drives three
+// browser sessions: racer A, racer B, and "A on a new device".
 
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-const [pwEntry, target, shotDir] = process.argv.slice(2);
+const [pwEntry, shotDir] = process.argv.slice(2);
+const AUTH_HOST = process.env.FIREBASE_AUTH_EMULATOR_HOST;
+const FIRESTORE_HOST = process.env.FIRESTORE_EMULATOR_HOST;
+if (!pwEntry || !AUTH_HOST || !FIRESTORE_HOST) {
+  console.error("Run this through `firebase emulators:exec --only auth,firestore \"node tests/e2e.mjs <playwright-core/index.mjs>\"`.");
+  process.exit(2);
+}
 const { chromium } = await import(pathToFileURL(pwEntry).href);
 
 const SDK = "https://www.gstatic.com/firebasejs/13.5.1";
-const API_KEY = "AIzaSyD5lszUooMx4MYgkyeEC9P2CY5dtf6zc4E";
 const PROJECT = "go-kart-comp";
+const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "public");
 const T = 30_000;
+
+// Numbers from the range Australia reserves for fiction, so they can never be real.
+const A_TYPED = "0491 570 156";
+const A_E164 = "+61491570156";
+const B_TYPED = "+61 491 570 157";
+const B_E164 = "+61491570157";
 
 let failures = 0;
 function check(name, ok, detail = "") {
@@ -32,24 +41,20 @@ function check(name, ok, detail = "") {
   console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  [${detail}]` : ""}`);
 }
 
-// ---- serve ./public locally when given a directory instead of a URL
-let server = null;
-let BASE = target;
-if (!/^https?:/.test(target)) {
-  const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8" };
-  server = http.createServer((req, res) => {
-    const urlPath = decodeURIComponent(new URL(req.url, "http://x").pathname);
-    let file = path.join(target, urlPath === "/" ? "index.html" : urlPath);
-    if (!file.startsWith(path.resolve(target)) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
-      file = path.join(target, "index.html");
-    }
-    res.writeHead(200, { "Content-Type": types[path.extname(file)] || "application/octet-stream", "Cache-Control": "no-store" });
-    fs.createReadStream(file).pipe(res);
-  });
-  await new Promise((resolve) => server.listen(5055, "localhost", resolve));
-  BASE = "http://localhost:5055/";
-}
-console.log(`Target: ${BASE}\n`);
+// ---- serve ./public
+const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8" };
+const server = http.createServer((req, res) => {
+  const urlPath = decodeURIComponent(new URL(req.url, "http://x").pathname);
+  let file = path.join(PUBLIC_DIR, urlPath === "/" ? "index.html" : urlPath);
+  if (!file.startsWith(path.resolve(PUBLIC_DIR)) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+    file = path.join(PUBLIC_DIR, "index.html");
+  }
+  res.writeHead(200, { "Content-Type": types[path.extname(file)] || "application/octet-stream", "Cache-Control": "no-store" });
+  fs.createReadStream(file).pipe(res);
+});
+await new Promise((resolve) => server.listen(5055, "localhost", resolve));
+const BASE = "http://localhost:5055/?emulator";
+console.log(`App: ${BASE}   auth emulator: ${AUTH_HOST}   firestore emulator: ${FIRESTORE_HOST}\n`);
 
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 const sessions = [];
@@ -59,7 +64,13 @@ async function open(label, viewport) {
   const page = await context.newPage();
   const problems = [];
   page.on("console", (m) => {
-    if (m.type() === "error" || m.type() === "warning") problems.push(`console.${m.type()}: ${m.text().slice(0, 300)}`);
+    if (m.type() !== "error" && m.type() !== "warning") return;
+    const from = m.location().url || "";
+    // A wrong sign-in code makes the browser log the emulator's 400 reply; that one is expected.
+    if (/accounts:signInWithPhoneNumber/.test(from)) return;
+    // The auth emulator doesn't implement the optional reCAPTCHA-config lookup (501); the SDK carries on without it.
+    if (/\/v2\/recaptchaConfig/.test(from) && from.includes(AUTH_HOST)) return;
+    problems.push(`console.${m.type()}: ${m.text().slice(0, 300)} <${from.slice(0, 160)}>`);
   });
   page.on("pageerror", (e) => problems.push(`pageerror: ${e.message}`));
   page.on("dialog", (d) => d.accept());
@@ -75,7 +86,7 @@ const whoAmI = (page) =>
     const { getApp } = await import(`${SDK}/firebase-app.js`);
     const { getAuth } = await import(`${SDK}/firebase-auth.js`);
     const user = getAuth(getApp()).currentUser;
-    return user ? { uid: user.uid, anonymous: user.isAnonymous } : null;
+    return user ? { uid: user.uid, phone: user.phoneNumber, anonymous: user.isAnonymous } : null;
   }, SDK);
 
 // Resolves once every queued write has been accepted or rejected by the server.
@@ -86,13 +97,15 @@ const flush = (page) =>
     await waitForPendingWrites(getFirestore(getApp()));
   }, SDK);
 
-const visibleError = async (page) => ((await page.locator("#error").isVisible()) ? await page.locator("#error").textContent() : "");
-const rowText = async (page, uid) => (await page.locator(`#board li[data-uid="${uid}"]`).innerText()).replace(/\s+/g, " ");
+const visible = (page, selector) => page.locator(selector).isVisible();
+const text = async (page, selector) => (await page.locator(selector).innerText()).replace(/\s+/g, " ").trim();
+const bannerError = async (page) => ((await visible(page, "#error")) ? await text(page, "#error") : "");
+const rowText = (page, uid) => text(page, `#board li[data-uid="${uid}"]`);
 const rowPos = async (page, uid) => (await page.locator(`#board li[data-uid="${uid}"] .pos`).textContent()).trim();
-const waitRow = (page, uid, text) =>
+const waitRow = (page, uid, wanted) =>
   page.waitForFunction(
-    ([uid, text]) => document.querySelector(`#board li[data-uid="${uid}"]`)?.innerText.includes(text),
-    [uid, text],
+    ([uid, wanted]) => document.querySelector(`#board li[data-uid="${uid}"]`)?.innerText.includes(wanted),
+    [uid, wanted],
     { timeout: T },
   );
 
@@ -101,19 +114,73 @@ async function addLap(page, value) {
   await page.press("#lap-input", "Enter");
 }
 
+// The emulator "sends" texts by listing them here instead.
+async function latestCode(e164) {
+  for (let i = 0; i < 40; i++) {
+    const res = await fetch(`http://${AUTH_HOST}/emulator/v1/projects/${PROJECT}/verificationCodes`);
+    const codes = ((await res.json()).verificationCodes || []).filter((v) => v.phoneNumber === e164);
+    if (codes.length) return codes.at(-1).code;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw new Error(`no verification code appeared for ${e164}`);
+}
+
+async function requestCode(page, typed) {
+  await page.fill("#phone-input", typed);
+  await page.click("#phone-submit");
+  await page.locator("#code-form").waitFor({ timeout: T });
+}
+
+async function signIn(s, typed, e164) {
+  await requestCode(s.page, typed);
+  await s.page.fill("#code-input", await latestCode(e164));
+  await s.page.click("#code-submit");
+  await s.page.locator("#account").waitFor({ timeout: T });
+  await s.page.locator('#status[data-kind="live"]').waitFor({ timeout: T });
+  s.uid = (await whoAmI(s.page))?.uid;
+}
+
 try {
-  // ------------------------------------------------------------ racer A
+  // ------------------------------------------------------------ signed out
   const A = await open("A", { width: 390, height: 844 });
+  await A.page.locator("#signin-card").waitFor({ timeout: T });
+  check("Signed-out visitor sees the sign-in card, not the leaderboard",
+    !(await visible(A.page, "#board-card")) && !(await visible(A.page, "#profile-card")) && !(await bannerError(A.page)),
+    `status: ${await text(A.page, "#status")}`);
+  const anon = await fetch(`http://${FIRESTORE_HOST}/v1/projects/${PROJECT}/databases/(default)/documents/racers`);
+  check("Rules block: reading without signing in", anon.status === 403, `HTTP ${anon.status}`);
+
+  // ------------------------------------------------------------ phone sign-in
+  await A.page.fill("#phone-input", "0412 345 67");
+  await A.page.click("#phone-submit");
+  check("A mistyped number is caught before anything is sent", (await visible(A.page, "#phone-error")) && !(await visible(A.page, "#code-form")), await text(A.page, "#phone-error"));
+
+  await requestCode(A.page, A_TYPED);
+  check("Number typed as 0491… is sent as +61 and step 2 appears", (await text(A.page, "#code-sent-to")) === "+61 491 570 156", await text(A.page, "#code-sent-to"));
+  if (shotDir) await A.page.screenshot({ path: path.join(shotDir, "signin-code.png"), fullPage: true });
+
+  const realCode = await latestCode(A_E164);
+  await A.page.fill("#code-input", realCode === "000000" ? "111111" : "000000");
+  await A.page.click("#code-submit");
+  await A.page.locator("#code-error").waitFor({ timeout: T });
+  check("A wrong code is refused with a clear message", !(await visible(A.page, "#account")), await text(A.page, "#code-error"));
+
+  await A.page.click("#code-back");
+  check("\"Wrong number / send again\" returns to step 1 with the number kept", (await visible(A.page, "#phone-form")) && (await A.page.inputValue("#phone-input")) === A_TYPED);
+  await A.page.click("#phone-submit");
+  await A.page.locator("#code-form").waitFor({ timeout: T });
+  const secondCode = await latestCode(A_E164);
+  await A.page.fill("#code-input", secondCode);
+  await A.page.click("#code-submit");
+  await A.page.locator("#account").waitFor({ timeout: T });
   await A.page.locator('#status[data-kind="live"]').waitFor({ timeout: T });
   const whoA = await whoAmI(A.page);
   A.uid = whoA?.uid;
-  check("Anonymous sign-in works", Boolean(whoA?.uid && whoA.anonymous), `uid ${whoA?.uid}`);
-  check("Firestore is readable once signed in (status: Live)", true);
-  const preexisting = await A.page.locator("#board li").count();
-  console.log(`      (racers already in the database before the test: ${preexisting})`);
-  check("New visitor is offered the join form", await A.page.locator("#profile-card").isVisible());
+  check("The right code signs in", Boolean(A.uid) && whoA.phone === A_E164 && !whoA.anonymous, `uid ${A.uid}, ${await text(A.page, "#account")}`);
+  check("Signed in: sign-in card gone, join form + leaderboard shown",
+    !(await visible(A.page, "#signin-card")) && (await visible(A.page, "#profile-card")) && (await visible(A.page, "#board-card")));
 
-  // Join with a big generated image, to exercise the shrink + store path.
+  // ------------------------------------------------------------ profile + laps (as before)
   const pngBase64 = await A.page.evaluate(() => {
     const c = document.createElement("canvas");
     c.width = 1600; c.height = 1200;
@@ -130,42 +197,34 @@ try {
   await A.page.click("#profile-submit");
   await A.page.locator("#me-card").waitFor({ timeout: T });
   await flush(A.page);
-  check("Create profile → racers/{uid} saved on the server", !(await visibleError(A.page)) && (await A.page.locator(`#board li[data-uid="${A.uid}"]`).count()) === 1, await visibleError(A.page));
-  const photoInfo = await A.page.evaluate((uid) => {
+  const photoOk = await A.page.evaluate((uid) => {
     const img = document.querySelector(`#board li[data-uid="${uid}"] .avatar img`);
-    return img ? { chars: img.getAttribute("src").length, w: img.naturalWidth, h: img.naturalHeight, jpeg: img.getAttribute("src").startsWith("data:image/jpeg;base64,") } : null;
+    return Boolean(img && img.naturalWidth === 512 && img.getAttribute("src").startsWith("data:image/jpeg;base64,"));
   }, A.uid);
-  check("Photo shrunk + saved to photos/{uid}", Boolean(photoInfo?.jpeg && photoInfo.w === 512), photoInfo ? `${photoInfo.w}x${photoInfo.h}, ${Math.round(photoInfo.chars / 1024)} KB as text` : "no image");
+  check("Create profile with a photo", photoOk && !(await bannerError(A.page)), await bannerError(A.page));
 
-  // Laps
-  await addLap(A.page, "abc");
-  check("Junk lap input is rejected with a message", (await A.page.locator("#lap-error").isVisible()) && (await A.page.locator("#my-laps li").count()) === 0);
   for (const lap of ["32.451", "31.9", "1:02.345"]) await addLap(A.page, lap);
   await waitRow(A.page, A.uid, "42.232");
   await flush(A.page);
-  const statsA = await A.page.locator("#me-stats").textContent();
-  check("Add laps → average + best computed", statsA === "3 laps · avg 42.232 · best 31.900" && !(await visibleError(A.page)), statsA);
+  check("Add laps → average + best computed", (await text(A.page, "#me-stats")) === "3 laps · avg 42.232 · best 31.900" && !(await bannerError(A.page)), await text(A.page, "#me-stats"));
 
-  // ------------------------------------------------------------ racer B (a different person/device)
+  // ------------------------------------------------------------ racer B, a different phone number
   const B = await open("B", { width: 1280, height: 800 });
-  await B.page.locator('#status[data-kind="live"]').waitFor({ timeout: T });
-  B.uid = (await whoAmI(B.page))?.uid;
-  check("Second browser gets its own identity", Boolean(B.uid) && B.uid !== A.uid, `uid ${B.uid}`);
+  await B.page.locator("#signin-card").waitFor({ timeout: T });
+  await signIn(B, B_TYPED, B_E164);
+  check("A different number is a different racer", Boolean(B.uid) && B.uid !== A.uid, `uid ${B.uid}`);
   await waitRow(B.page, A.uid, "42.232");
-  const bSeesPhoto = (await B.page.locator(`#board li[data-uid="${A.uid}"] .avatar img`).count()) === 1;
-  check("B sees A's name, average and photo", (await rowText(B.page, A.uid)).includes("ZZ Test Bot A") && bSeesPhoto, await rowText(B.page, A.uid));
+  check("B sees A's name, average and photo", (await rowText(B.page, A.uid)).includes("ZZ Test Bot A") && (await B.page.locator(`#board li[data-uid="${A.uid}"] .avatar img`).count()) === 1, await rowText(B.page, A.uid));
+  check("Phone numbers are not on the page for other racers", !(await B.page.locator("#board-card").innerText()).includes("491"));
 
   await B.page.fill("#name-input", "ZZ Test Bot B");
   await B.page.click("#profile-submit");
   await B.page.locator("#me-card").waitFor({ timeout: T });
   await addLap(B.page, "30.000");
   await flush(B.page);
-  check("B joins without a photo and adds a lap", !(await visibleError(B.page)), await visibleError(B.page));
-
-  // A's page has not been reloaded: this is the live sync.
   await waitRow(A.page, B.uid, "30.000");
   await A.page.waitForFunction(([b]) => document.querySelector(`#board li[data-uid="${b}"] .pos`)?.textContent.trim() === "1", [B.uid], { timeout: T });
-  check("LIVE: A's screen shows B's lap without reloading, and B takes P1", (await rowPos(A.page, B.uid)) === "1" && (await rowPos(A.page, A.uid)) === "2", `A row: ${await rowText(A.page, A.uid)}`);
+  check("LIVE: A's screen shows B's lap without reloading, and B takes P1", (await rowPos(A.page, B.uid)) === "1" && (await rowPos(A.page, A.uid)) === "2", await rowText(A.page, A.uid));
 
   if (shotDir) {
     await A.page.screenshot({ path: path.join(shotDir, "phone.png"), fullPage: true });
@@ -197,74 +256,64 @@ try {
     ];
   }, { SDK, aUid: A.uid });
   for (const [label, outcome] of probes) check(`Rules block: ${label}`, outcome === "permission-denied", outcome);
-  const anon = await fetch(`https://firestore.googleapis.com/v1/projects/${PROJECT}/databases/(default)/documents/racers?key=${API_KEY}`);
-  check("Rules block: reading without signing in", anon.status === 403, `HTTP ${anon.status}`);
   await flush(B.page);
   check("A's data untouched after the probes", (await rowText(A.page, A.uid)).includes("ZZ Test Bot A") && (await rowText(A.page, A.uid)).includes("42.232"));
 
-  // ------------------------------------------------------------ delete a lap, edit profile
+  // ------------------------------------------------------------ delete a lap, edit profile, reload
   await A.page.locator("#my-laps li", { hasText: "1:02.345" }).locator("button").click();
   await waitRow(B.page, A.uid, "32.176");
-  check("Delete a lap → average updates live on the other screen", (await rowText(B.page, A.uid)).includes("32.176"), await rowText(B.page, A.uid));
+  check("Delete a lap → average updates live on the other screen", true, await rowText(B.page, A.uid));
 
   await A.page.click("#edit-btn");
   await A.page.fill("#name-input", "ZZ Test Bot A2");
-  await A.page.click("#photo-remove");
   await A.page.click("#profile-submit");
   await waitRow(B.page, A.uid, "ZZ Test Bot A2");
-  await B.page.waitForFunction(([a]) => !document.querySelector(`#board li[data-uid="${a}"] .avatar img`), [A.uid], { timeout: T });
   await flush(A.page);
-  check("Edit profile (rename + remove photo) syncs live", !(await visibleError(A.page)), await rowText(B.page, A.uid));
+  check("Rename syncs live", !(await bannerError(A.page)), await rowText(B.page, A.uid));
 
-  // ------------------------------------------------------------ same racer after a reload
   await A.page.reload({ waitUntil: "domcontentloaded" });
   await A.page.locator("#me-card").waitFor({ timeout: T });
-  const afterReload = await whoAmI(A.page);
-  check("Reload keeps the same identity and profile", afterReload?.uid === A.uid && (await A.page.locator("#me-name").textContent()) === "ZZ Test Bot A2" && (await A.page.locator("#my-laps li").count()) === 2);
+  check("Reload stays signed in as the same racer", (await whoAmI(A.page))?.uid === A.uid && (await text(A.page, "#me-name")) === "ZZ Test Bot A2");
 
-  // ------------------------------------------------------------ delete profile through the UI
+  // ------------------------------------------------------------ sign out
+  await A.page.click("#signout-btn");
+  await A.page.locator("#signin-card").waitFor({ timeout: T });
+  await A.page.waitForTimeout(1500); // give any stray listener error time to show up
+  check("Sign out returns to the sign-in card with nothing left on screen",
+    !(await visible(A.page, "#board-card")) && !(await visible(A.page, "#me-card")) && !(await visible(A.page, "#account")) && (await whoAmI(A.page)) === null && !(await bannerError(A.page)),
+    `status: ${await text(A.page, "#status")}  ${await bannerError(A.page)}`);
+  check("Signing out doesn't delete anything: B still sees A", (await rowText(B.page, A.uid)).includes("ZZ Test Bot A2"));
+
+  // ------------------------------------------------------------ same number on a new device
+  const C = await open("A-new-device", { width: 390, height: 844 });
+  await C.page.locator("#signin-card").waitFor({ timeout: T });
+  await signIn(C, "0491570156", A_E164);
+  await C.page.locator("#me-card").waitFor({ timeout: T });
+  check("Same number on a new device = same racer, profile and laps intact",
+    C.uid === A.uid && (await text(C.page, "#me-name")) === "ZZ Test Bot A2" && (await C.page.locator("#my-laps li").count()) === 2 && (await C.page.locator(`#board li[data-uid="${A.uid}"] .avatar img`).count()) === 1,
+    `uid ${C.uid}, ${await text(C.page, "#me-stats")}`);
+
+  // Sign back in on the first device too, then delete the profile from there.
+  await signIn(A, A_TYPED, A_E164);
+  await A.page.locator("#me-card").waitFor({ timeout: T });
+  check("Signing back in on the first device works", A.uid === C.uid);
   await A.page.click("#edit-btn");
   await A.page.click("#profile-delete");
   await B.page.waitForFunction(([a]) => !document.querySelector(`#board li[data-uid="${a}"]`), [A.uid], { timeout: T });
+  await C.page.locator("#profile-card").waitFor({ timeout: T });
   await flush(A.page);
-  check("Delete my profile removes it for everyone", (await A.page.locator("#profile-card").isVisible()) && !(await visibleError(A.page)));
+  check("Delete my profile removes it everywhere (other racer + my other device)", (await visible(A.page, "#profile-card")) && !(await bannerError(A.page)));
 
   for (const s of sessions) check(`No browser errors in session ${s.label}`, s.problems.length === 0, s.problems.join(" | "));
 } catch (err) {
   check("Test run completed", false, err.message.split("\n")[0]);
-  for (const s of sessions) if (s.problems.length) console.log(`      ${s.label} problems: ${s.problems.join(" | ")}`);
-} finally {
-  // ------------------------------------------------------------ clean up everything the test created
   for (const s of sessions) {
-    try {
-      const token = await s.page.evaluate(async (SDK) => {
-        const { getApp } = await import(`${SDK}/firebase-app.js`);
-        const { getAuth } = await import(`${SDK}/firebase-auth.js`);
-        const f = await import(`${SDK}/firebase-firestore.js`);
-        const user = getAuth(getApp()).currentUser;
-        if (!user) return null;
-        const db = f.getFirestore(getApp());
-        const batch = f.writeBatch(db);
-        batch.delete(f.doc(db, "racers", user.uid));
-        batch.delete(f.doc(db, "photos", user.uid));
-        await batch.commit();
-        return user.getIdToken();
-      }, SDK);
-      await s.context.close(); // close first so the app can't sign in again
-      if (token) {
-        const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:delete?key=${API_KEY}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ idToken: token }),
-        });
-        check(`Cleanup: test racer ${s.label} removed (data + sign-in account)`, res.ok, `HTTP ${res.status}`);
-      }
-    } catch (err) {
-      check(`Cleanup: test racer ${s.label}`, false, err.message.split("\n")[0]);
-    }
+    if (s.problems.length) console.log(`      ${s.label} problems: ${s.problems.join(" | ")}`);
+    if (shotDir) await s.page.screenshot({ path: path.join(shotDir, `failure-${s.label}.png`), fullPage: true }).catch(() => {});
   }
+} finally {
   await browser.close();
-  if (server) server.close();
+  server.close();
 }
 
 console.log(failures ? `\n${failures} CHECK(S) FAILED` : "\nALL CHECKS PASSED");

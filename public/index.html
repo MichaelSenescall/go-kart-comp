@@ -20,6 +20,56 @@
                 role="alert"
                 hidden
             ></p>
+            <!-- Sign in with a mobile number: step 1 the number, step 2 the texted code -->
+            <section id="signin-card" class="card" hidden>
+                <h2>Sign in</h2>
+                <form id="phone-form">
+                    <p class="muted intro">Sign in with your mobile number to see the leaderboard and add your lap times.</p>
+                    <label for="phone-input">Mobile number</label>
+                    <input
+                        id="phone-input"
+                        type="tel"
+                        inputmode="tel"
+                        autocomplete="tel"
+                        placeholder="e.g. 0412 345 678"
+                    >
+                    <p
+                        id="phone-error"
+                        class="field-error"
+                        role="alert"
+                        hidden
+                    ></p>
+                    <div class="actions">
+                        <button id="phone-submit" type="submit" class="primary">Text me a code</button>
+                    </div>
+                    <p class="muted small">We'll text you a 6-digit code. Your number is only used to sign you in (Google's Firebase handles it) and is never shown to other racers.</p>
+                </form>
+                <form id="code-form" hidden>
+                    <label for="code-input">Enter the code we texted to
+                        <b id="code-sent-to"></b>
+                    </label>
+                    <input
+                        id="code-input"
+                        type="text"
+                        inputmode="numeric"
+                        autocomplete="one-time-code"
+                        maxlength="6"
+                        placeholder="6-digit code"
+                    >
+                    <p
+                        id="code-error"
+                        class="field-error"
+                        role="alert"
+                        hidden
+                    ></p>
+                    <div class="actions">
+                        <button id="code-submit" type="submit" class="primary">Sign in</button>
+                        <button id="code-back" type="button">Wrong number / send again</button>
+                    </div>
+                </form>
+                <!-- Firebase's "not a robot" check is created in here when a code is requested -->
+                <div id="recaptcha-slot"></div>
+            </section>
             <!-- Join the race / edit your profile (same form for both) -->
             <section id="profile-card" class="card" hidden>
                 <h2 id="profile-title">Join the race</h2>
@@ -97,14 +147,18 @@
                 ></p>
                 <ol id="my-laps" class="laps"></ol>
             </section>
-            <!-- Live leaderboard -->
-            <section class="card">
+            <!-- Live leaderboard (only shown once signed in) -->
+            <section id="board-card" class="card" hidden>
                 <h2>Leaderboard
                     <span class="muted small">best average lap</span>
                 </h2>
                 <p id="board-empty" class="muted">Loading…</p>
                 <ol id="board" class="board"></ol>
             </section>
+            <p id="account" class="account muted small" hidden>Signed in as
+                <span id="account-phone"></span> ·
+                <button id="signout-btn" type="button" class="link">Sign out</button>
+            </p>
         </main>
         <script type="module" src="/app.js"></script>
     </body>
